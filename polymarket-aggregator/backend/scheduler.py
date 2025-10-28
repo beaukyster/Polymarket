@@ -54,6 +54,42 @@ class DataRefreshScheduler:
             replace_existing=True
         )
 
+        # Update whale profiles every 15 minutes
+        self.scheduler.add_job(
+            func=self.update_whale_profiles,
+            trigger=IntervalTrigger(minutes=15),
+            id='update_whale_profiles',
+            name='Update whale profiles',
+            replace_existing=True
+        )
+
+        # Generate trading signals every 5 minutes
+        self.scheduler.add_job(
+            func=self.generate_trading_signals,
+            trigger=IntervalTrigger(minutes=5),
+            id='generate_trading_signals',
+            name='Generate trading signals',
+            replace_existing=True
+        )
+
+        # Update paper positions every 2 minutes
+        self.scheduler.add_job(
+            func=self.update_paper_positions,
+            trigger=IntervalTrigger(minutes=2),
+            id='update_paper_positions',
+            name='Update paper positions',
+            replace_existing=True
+        )
+
+        # Auto-execute signals every 10 minutes
+        self.scheduler.add_job(
+            func=self.auto_execute_signals,
+            trigger=IntervalTrigger(minutes=10),
+            id='auto_execute_signals',
+            name='Auto-execute signals',
+            replace_existing=True
+        )
+
         self.scheduler.start()
         logger.info("Background scheduler started")
 
@@ -90,47 +126,80 @@ class DataRefreshScheduler:
     def _process_market(self, db: Session, market_data: Dict):
         """Process and store a single market"""
         try:
-            market_id = market_data.get('condition_id') or market_data.get('id')
-            if not market_id:
+            import json
+
+            # Get condition ID - this is the primary key
+            condition_id = market_data.get('conditionId')
+            if not condition_id:
                 return
 
-            # Check if market exists
-            market = db.query(Market).filter(Market.id == market_id).first()
+            # Parse outcomes and prices
+            outcomes = market_data.get('outcomes', '[]')
+            if isinstance(outcomes, str):
+                try:
+                    outcomes = json.loads(outcomes)
+                except json.JSONDecodeError:
+                    outcomes = []
 
-            if not market:
-                market = Market(id=market_id)
+            prices_str = market_data.get('outcomePrices', '[0, 0]')
+            if isinstance(prices_str, str):
+                try:
+                    prices = json.loads(prices_str)
+                    prices = [float(p) if p else 0.0 for p in prices]
+                except (json.JSONDecodeError, ValueError):
+                    prices = [0.0, 0.0]
+            elif isinstance(prices_str, list):
+                prices = [float(p) if p else 0.0 for p in prices_str]
+            else:
+                prices = [0.0, 0.0]
 
-            # Update market data
-            market.question = market_data.get('question', '')
-            market.category = market_data.get('category', 'Other')
-            market.market_slug = market_data.get('slug')
-            market.condition_id = market_data.get('condition_id')
+            # Calculate current odds (YES price)
+            current_odds = prices[0] if len(prices) > 0 else 0.0
 
             # Parse end date
-            end_date_str = market_data.get('end_date_iso') or market_data.get('end_date')
-            if end_date_str:
-                market.end_date = parse_polymarket_timestamp(end_date_str)
+            end_date = None
+            if market_data.get('endDate'):
+                try:
+                    end_date = datetime.fromisoformat(market_data.get('endDate').replace('Z', '+00:00'))
+                except:
+                    pass
 
-            # Update prices and volume
-            market.yes_price = float(market_data.get('outcomePrices', ['0.5', '0.5'])[0])
-            market.no_price = float(market_data.get('outcomePrices', ['0.5', '0.5'])[1])
+            # Check if market exists
+            market = db.query(Market).filter(Market.id == condition_id).first()
 
-            # Volume (could be in different fields)
-            volume = market_data.get('volume', 0) or market_data.get('volume24hr', 0)
-            if volume:
-                market.total_volume = float(volume)
-
-            market.active = 1 if market_data.get('active', True) else 0
-            market.updated_at = datetime.utcnow()
-
-            db.merge(market)
-
-            # Fetch and process recent trades for this market
-            # Note: This is a simplified version - real implementation would need proper trade endpoints
-            # self._process_trades(db, market_id)
+            if not market:
+                market = Market(
+                    id=condition_id,
+                    question=market_data.get('question', '')[:500],
+                    end_date=end_date,
+                    category=market_data.get('category', 'Other'),
+                    total_volume=float(market_data.get('volume', 0)),
+                    active=1 if market_data.get('active', False) else 0,
+                    yes_price=current_odds,
+                    no_price=prices[1] if len(prices) > 1 else (1.0 - current_odds),
+                    condition_id=condition_id,
+                    market_slug=market_data.get('slug', ''),
+                    current_odds=current_odds,
+                    created_at=datetime.utcnow(),
+                    updated_at=datetime.utcnow()
+                )
+                db.add(market)
+            else:
+                # Update existing market
+                market.question = market_data.get('question', '')[:500]
+                market.end_date = end_date
+                market.category = market_data.get('category', 'Other')
+                market.total_volume = float(market_data.get('volume', 0))
+                market.active = 1 if market_data.get('active', False) else 0
+                market.yes_price = current_odds
+                market.no_price = prices[1] if len(prices) > 1 else (1.0 - current_odds)
+                market.condition_id = condition_id
+                market.market_slug = market_data.get('slug', '')
+                market.current_odds = current_odds
+                market.updated_at = datetime.utcnow()
 
         except Exception as e:
-            logger.error(f"Error processing market {market_data.get('id')}: {e}")
+            logger.error(f"Error processing market {market_data.get('question', 'unknown')}: {e}")
 
     def _process_trades(self, db: Session, market_id: str):
         """Process trades for a market (placeholder for actual implementation)"""
@@ -269,6 +338,70 @@ class DataRefreshScheduler:
         except Exception as e:
             logger.error(f"Error calculating whale activity: {e}")
             db.rollback()
+        finally:
+            db.close()
+
+    def update_whale_profiles(self):
+        """Update whale profiles every 15 minutes"""
+        logger.info("Starting whale profile update...")
+        db = SessionLocal()
+        try:
+            from whale_tracker import WhaleTracker
+            tracker = WhaleTracker(db)
+            tracker.update_all_whale_profiles()
+            logger.info("✅ Whale profiles updated")
+        except Exception as e:
+            logger.error(f"Error updating whale profiles: {e}")
+        finally:
+            db.close()
+
+    def generate_trading_signals(self):
+        """Generate new trading signals every 5 minutes"""
+        logger.info("Generating trading signals...")
+        db = SessionLocal()
+        try:
+            from signal_generator import SignalGenerator
+            generator = SignalGenerator(db)
+            signals = generator.generate_whale_follow_signals()
+            generator.expire_old_signals()
+            logger.info(f"✅ Generated {len(signals)} signals")
+        except Exception as e:
+            logger.error(f"Error generating signals: {e}")
+        finally:
+            db.close()
+
+    def update_paper_positions(self):
+        """Update paper trading positions every 2 minutes"""
+        logger.info("Updating paper positions...")
+        db = SessionLocal()
+        try:
+            from paper_trader import PaperTrader
+            trader = PaperTrader(db)
+            trader.update_open_positions()
+            trader.check_exit_conditions()
+            logger.info("✅ Paper positions updated")
+        except Exception as e:
+            logger.error(f"Error updating positions: {e}")
+        finally:
+            db.close()
+
+    def auto_execute_signals(self):
+        """Auto-execute high-confidence signals every 10 minutes"""
+        logger.info("Auto-executing signals...")
+        db = SessionLocal()
+        try:
+            from models import TradingConfig
+            from paper_trader import PaperTrader
+
+            config = db.query(TradingConfig).first()
+            if config and config.enabled:
+                trader = PaperTrader(db)
+                trader.auto_execute_signals(max_signals=3)
+                logger.info("✅ Auto-execution complete")
+            else:
+                logger.info("Trading disabled, skipping auto-execution")
+        except Exception as e:
+            logger.error(f"Error auto-executing: {e}")
         finally:
             db.close()
 

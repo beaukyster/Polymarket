@@ -66,7 +66,8 @@ class PolymarketClient:
                     logger.error(f"All retries failed for {url}")
                     return None
 
-    def get_markets(self, limit: int = 100, offset: int = 0, active: bool = True) -> List[Dict]:
+    def get_markets(self, limit: int = 100, offset: int = 0, active: bool = True,
+                    closed: Optional[bool] = None, order: str = "volume24hr") -> List[Dict]:
         """
         Fetch markets from Polymarket
 
@@ -74,6 +75,8 @@ class PolymarketClient:
             limit: Number of markets to fetch
             offset: Offset for pagination
             active: Whether to fetch only active markets
+            closed: Filter by closed status (None = both)
+            order: Sort field (volume24hr, liquidity, endDate)
 
         Returns:
             List of market dictionaries
@@ -82,8 +85,14 @@ class PolymarketClient:
         params = {
             'limit': limit,
             'offset': offset,
-            'active': str(active).lower()
         }
+
+        if active is not None:
+            params['active'] = str(active).lower()
+        if closed is not None:
+            params['closed'] = str(closed).lower()
+        if order:
+            params['order'] = order
 
         try:
             data = self._make_request(url, params)

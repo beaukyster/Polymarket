@@ -143,3 +143,7 @@ export function formatNumber(num) {
     return num.toString();
   }
 }
+
+// Aliases for consistency across components
+export const formatCurrency = formatUSD;
+export const formatPercent = formatPercentage;

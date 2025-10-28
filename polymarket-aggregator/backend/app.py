@@ -130,6 +130,65 @@ async def get_markets(
     }
 
 
+@app.get("/api/markets/high-volume")
+async def get_high_volume_markets(
+    period: str = Query("24h", regex="^(1h|6h|24h|7d|30d)$"),
+    min_volume: float = Query(10000.0, ge=0),
+    category: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db)
+):
+    """
+    Get high volume markets
+
+    Args:
+        period: Time period for volume calculation
+        min_volume: Minimum volume threshold
+        category: Filter by category
+        limit: Number of results
+    """
+    # Get metrics for the specified period
+    query = db.query(AggregatedMetric).join(Market).filter(
+        AggregatedMetric.period == period,
+        AggregatedMetric.total_volume >= min_volume,
+        Market.active == 1
+    )
+
+    if category:
+        query = query.filter(Market.category == category)
+
+    metrics = query.order_by(desc(AggregatedMetric.total_volume)).limit(limit).all()
+
+    # Format response with volume change calculation
+    results = []
+    for metric in metrics:
+        # Get previous period for % change calculation
+        # For simplicity, we'll skip this for now but you could implement it
+        volume_change = None
+
+        results.append({
+            "market_id": metric.market_id,
+            "question": metric.market.question,
+            "category": metric.market.category,
+            "volume": metric.total_volume,
+            "volume_formatted": format_usd(metric.total_volume),
+            "volume_change_percent": volume_change,
+            "bet_count": metric.bet_count,
+            "largest_bet": metric.largest_bet,
+            "whale_count": metric.whale_count,
+            "yes_price": metric.market.yes_price,
+            "no_price": metric.market.no_price,
+            "polymarket_url": f"https://polymarket.com/event/{metric.market.market_slug}" if metric.market.market_slug else None
+        })
+
+    return {
+        "period": period,
+        "min_volume": min_volume,
+        "total": len(results),
+        "results": results
+    }
+
+
 @app.get("/api/markets/{market_id}")
 async def get_market(market_id: str, db: Session = Depends(get_db)):
     """
@@ -248,65 +307,6 @@ async def get_largest_bets(
     }
 
 
-@app.get("/api/markets/high-volume")
-async def get_high_volume_markets(
-    period: str = Query("24h", regex="^(1h|6h|24h|7d|30d)$"),
-    min_volume: float = Query(10000.0, ge=0),
-    category: Optional[str] = None,
-    limit: int = Query(50, ge=1, le=200),
-    db: Session = Depends(get_db)
-):
-    """
-    Get high volume markets
-
-    Args:
-        period: Time period for volume calculation
-        min_volume: Minimum volume threshold
-        category: Filter by category
-        limit: Number of results
-    """
-    # Get metrics for the specified period
-    query = db.query(AggregatedMetric).join(Market).filter(
-        AggregatedMetric.period == period,
-        AggregatedMetric.total_volume >= min_volume,
-        Market.active == 1
-    )
-
-    if category:
-        query = query.filter(Market.category == category)
-
-    metrics = query.order_by(desc(AggregatedMetric.total_volume)).limit(limit).all()
-
-    # Format response with volume change calculation
-    results = []
-    for metric in metrics:
-        # Get previous period for % change calculation
-        # For simplicity, we'll skip this for now but you could implement it
-        volume_change = None
-
-        results.append({
-            "market_id": metric.market_id,
-            "question": metric.market.question,
-            "category": metric.market.category,
-            "volume": metric.total_volume,
-            "volume_formatted": format_usd(metric.total_volume),
-            "volume_change_percent": volume_change,
-            "bet_count": metric.bet_count,
-            "largest_bet": metric.largest_bet,
-            "whale_count": metric.whale_count,
-            "yes_price": metric.market.yes_price,
-            "no_price": metric.market.no_price,
-            "polymarket_url": f"https://polymarket.com/event/{metric.market.market_slug}" if metric.market.market_slug else None
-        })
-
-    return {
-        "period": period,
-        "min_volume": min_volume,
-        "total": len(results),
-        "results": results
-    }
-
-
 @app.get("/api/whales")
 async def get_whale_activity(
     period: str = Query("7d", regex="^(7d|30d)$"),
@@ -379,6 +379,280 @@ async def get_categories(db: Session = Depends(get_db)):
     ]
 
     return {"categories": results}
+
+
+# ============================================================================
+# WHALE FOLLOWING TRADING ENDPOINTS
+# ============================================================================
+
+@app.get("/api/whales/top")
+async def get_top_whales(
+    tier: Optional[str] = None,
+    min_win_rate: float = 0.60,
+    limit: int = 50,
+    db: Session = Depends(get_db)
+):
+    """Get top performing whale traders"""
+    from whale_tracker import WhaleTracker
+    tracker = WhaleTracker(db)
+    whales = tracker.get_top_whales(tier=tier, min_win_rate=min_win_rate, limit=limit)
+
+    return {
+        "whales": [
+            {
+                "trader_address": w.trader_address,
+                "tier": w.tier,
+                "win_rate": w.win_rate,
+                "total_bets": w.total_bets,
+                "total_volume": w.total_volume,
+                "net_profit": w.net_profit,
+                "roi": w.roi,
+                "confidence_score": w.confidence_score,
+                "recent_bets_30d": w.recent_bets_30d,
+                "recent_win_rate_30d": w.recent_win_rate_30d,
+                "is_active": w.is_active,
+                "last_seen": w.last_seen.isoformat()
+            }
+            for w in whales
+        ],
+        "count": len(whales)
+    }
+
+
+@app.get("/api/signals/active")
+async def get_active_signals(
+    min_confidence: float = 0.0,
+    db: Session = Depends(get_db)
+):
+    """Get active trading signals"""
+    from signal_generator import SignalGenerator
+    generator = SignalGenerator(db)
+    signals = generator.get_active_signals(min_confidence=min_confidence)
+
+    return {
+        "signals": [
+            {
+                "id": s.id,
+                "market_id": s.market_id,
+                "whale_address": s.whale_address,
+                "signal_type": s.signal_type,
+                "recommended_side": s.recommended_side,
+                "recommended_size": s.recommended_size,
+                "confidence": s.confidence,
+                "whale_bet_size": s.whale_bet_size,
+                "whale_win_rate": s.whale_win_rate,
+                "target_entry_price": s.target_entry_price,
+                "reasoning": s.reasoning,
+                "status": s.status,
+                "created_at": s.created_at.isoformat(),
+                "expires_at": s.expires_at.isoformat() if s.expires_at else None
+            }
+            for s in signals
+        ],
+        "count": len(signals)
+    }
+
+
+@app.get("/api/signals/{signal_id}")
+async def get_signal(signal_id: int, db: Session = Depends(get_db)):
+    """Get a specific signal by ID"""
+    from models import TradingSignal
+    signal = db.query(TradingSignal).filter(TradingSignal.id == signal_id).first()
+
+    if not signal:
+        raise HTTPException(status_code=404, detail="Signal not found")
+
+    return {
+        "id": signal.id,
+        "market_id": signal.market_id,
+        "whale_address": signal.whale_address,
+        "signal_type": signal.signal_type,
+        "recommended_side": signal.recommended_side,
+        "recommended_size": signal.recommended_size,
+        "confidence": signal.confidence,
+        "whale_bet_size": signal.whale_bet_size,
+        "whale_win_rate": signal.whale_win_rate,
+        "target_entry_price": signal.target_entry_price,
+        "reasoning": signal.reasoning,
+        "status": signal.status,
+        "created_at": signal.created_at.isoformat(),
+        "expires_at": signal.expires_at.isoformat() if signal.expires_at else None
+    }
+
+
+@app.get("/api/paper/portfolio")
+async def get_paper_portfolio(db: Session = Depends(get_db)):
+    """Get paper trading portfolio summary"""
+    from models import PaperPortfolio
+    portfolio = db.query(PaperPortfolio).first()
+
+    if not portfolio:
+        raise HTTPException(status_code=404, detail="Portfolio not initialized")
+
+    # Refresh metrics
+    portfolio.update_metrics(db)
+    db.commit()
+
+    return {
+        "initial_capital": portfolio.initial_capital,
+        "current_capital": portfolio.current_capital,
+        "invested_capital": portfolio.invested_capital,
+        "available_capital": portfolio.available_capital,
+        "total_pnl": portfolio.total_pnl,
+        "total_pnl_pct": portfolio.total_pnl_pct,
+        "total_positions": portfolio.total_positions,
+        "open_positions": portfolio.open_positions,
+        "closed_positions": portfolio.closed_positions,
+        "winning_positions": portfolio.winning_positions,
+        "losing_positions": portfolio.losing_positions,
+        "win_rate": portfolio.win_rate,
+        "max_drawdown_pct": portfolio.max_drawdown_pct,
+        "started_at": portfolio.started_at.isoformat()
+    }
+
+
+@app.get("/api/paper/positions")
+async def get_paper_positions(
+    status: str = "OPEN",
+    limit: int = 100,
+    db: Session = Depends(get_db)
+):
+    """Get paper trading positions"""
+    from models import PaperPosition
+    query = db.query(PaperPosition).filter(PaperPosition.status == status)
+    positions = query.order_by(PaperPosition.entry_time.desc()).limit(limit).all()
+
+    return {
+        "positions": [
+            {
+                "id": p.id,
+                "market_id": p.market_id,
+                "side": p.side,
+                "entry_price": p.entry_price,
+                "current_price": p.current_price,
+                "size": p.size,
+                "unrealized_pnl": p.unrealized_pnl,
+                "unrealized_pnl_pct": p.unrealized_pnl_pct,
+                "realized_pnl": p.realized_pnl,
+                "realized_pnl_pct": p.realized_pnl_pct,
+                "status": p.status,
+                "entry_time": p.entry_time.isoformat(),
+                "exit_time": p.exit_time.isoformat() if p.exit_time else None
+            }
+            for p in positions
+        ],
+        "count": len(positions)
+    }
+
+
+@app.get("/api/trading/config")
+async def get_trading_config(db: Session = Depends(get_db)):
+    """Get trading configuration"""
+    from models import TradingConfig
+    config = db.query(TradingConfig).first()
+
+    if not config:
+        raise HTTPException(status_code=404, detail="Config not found")
+
+    return {
+        "enabled": config.enabled,
+        "paper_trading": config.paper_trading,
+        "max_position_size": config.max_position_size,
+        "max_positions": config.max_positions,
+        "min_whale_bet_size": config.min_whale_bet_size,
+        "min_whale_win_rate": config.min_whale_win_rate,
+        "min_signal_confidence": config.min_signal_confidence,
+        "take_profit_pct": config.take_profit_pct,
+        "stop_loss_pct": config.stop_loss_pct,
+        "whale_follow_enabled": config.whale_follow_enabled
+    }
+
+
+@app.post("/api/trading/enable")
+async def enable_trading(db: Session = Depends(get_db)):
+    """Enable automated trading"""
+    from models import TradingConfig
+    config = db.query(TradingConfig).first()
+    config.enabled = True
+    db.commit()
+    return {"message": "Trading enabled", "enabled": True}
+
+
+@app.post("/api/trading/disable")
+async def disable_trading(db: Session = Depends(get_db)):
+    """Disable automated trading (KILL SWITCH)"""
+    from models import TradingConfig
+    config = db.query(TradingConfig).first()
+    config.enabled = False
+    db.commit()
+    return {"message": "Trading disabled (kill switch activated)", "enabled": False}
+
+
+@app.post("/api/paper/execute/{signal_id}")
+async def execute_paper_trade(
+    signal_id: int,
+    db: Session = Depends(get_db)
+):
+    """Manually execute a paper trade from a signal"""
+    from models import TradingSignal
+    from paper_trader import PaperTrader
+
+    signal = db.query(TradingSignal).filter(TradingSignal.id == signal_id).first()
+
+    if not signal:
+        raise HTTPException(status_code=404, detail="Signal not found")
+
+    if signal.status != "PENDING":
+        raise HTTPException(status_code=400, detail=f"Signal is {signal.status}, cannot execute")
+
+    try:
+        trader = PaperTrader(db)
+        position = trader.execute_signal(signal)
+
+        return {
+            "message": "Trade executed successfully",
+            "position_id": position.id,
+            "size": position.size,
+            "entry_price": position.entry_price
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/stats/performance")
+async def get_performance_stats(
+    days: int = 7,
+    db: Session = Depends(get_db)
+):
+    """Get performance statistics"""
+    from models import PaperPosition
+    from datetime import timedelta
+
+    cutoff = datetime.utcnow() - timedelta(days=days)
+
+    positions = db.query(PaperPosition).filter(
+        PaperPosition.status == "CLOSED",
+        PaperPosition.exit_time >= cutoff
+    ).all()
+
+    if not positions:
+        return {
+            "days": days,
+            "total_trades": 0,
+            "win_rate": 0,
+            "total_pnl": 0
+        }
+
+    winning = [p for p in positions if p.realized_pnl and p.realized_pnl > 0]
+    total_pnl = sum(p.realized_pnl for p in positions if p.realized_pnl)
+
+    return {
+        "days": days,
+        "total_trades": len(positions),
+        "winning_trades": len(winning),
+        "win_rate": (len(winning) / len(positions) * 100) if positions else 0,
+        "total_pnl": total_pnl
+    }
 
 
 if __name__ == "__main__":

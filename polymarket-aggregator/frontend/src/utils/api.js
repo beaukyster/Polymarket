@@ -78,4 +78,82 @@ export async function healthCheck() {
   return data;
 }
 
+// ============================================================================
+// WHALE FOLLOWING TRADING API
+// ============================================================================
+
+/**
+ * Fetch top whale traders
+ */
+export async function fetchTopWhales(params = {}) {
+  const { data } = await apiClient.get('/api/whales/top', { params });
+  return data;
+}
+
+/**
+ * Fetch active trading signals
+ */
+export async function fetchActiveSignals(params = {}) {
+  const { data } = await apiClient.get('/api/signals/active', { params });
+  return data;
+}
+
+/**
+ * Fetch paper trading portfolio
+ */
+export async function fetchPaperPortfolio() {
+  const { data } = await apiClient.get('/api/paper/portfolio');
+  return data;
+}
+
+/**
+ * Fetch paper trading positions
+ */
+export async function fetchPaperPositions(params = {}) {
+  const { data } = await apiClient.get('/api/paper/positions', { params });
+  return data;
+}
+
+/**
+ * Fetch trading configuration
+ */
+export async function fetchTradingConfig() {
+  const { data } = await apiClient.get('/api/trading/config');
+  return data;
+}
+
+/**
+ * Enable automated trading
+ */
+export async function enableTrading() {
+  const { data } = await apiClient.post('/api/trading/enable');
+  return data;
+}
+
+/**
+ * Disable automated trading (KILL SWITCH)
+ */
+export async function disableTrading() {
+  const { data } = await apiClient.post('/api/trading/disable');
+  return data;
+}
+
+/**
+ * Execute a paper trade from a signal
+ */
+export async function executePaperTrade(signalId) {
+  const { data } = await apiClient.post(`/api/paper/execute/${signalId}`);
+  return data;
+}
+
+/**
+ * Fetch performance statistics
+ */
+export async function fetchPerformanceStats(days = 7) {
+  const { data } = await apiClient.get('/api/stats/performance', {
+    params: { days }
+  });
+  return data;
+}
+
 export default apiClient;

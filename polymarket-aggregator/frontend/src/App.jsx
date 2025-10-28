@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import LargestBetsTable from './components/LargestBetsTable';
 import HighVolumeGrid from './components/HighVolumeGrid';
 import WhaleWatchList from './components/WhaleWatchList';
+import TradingDashboard from './components/TradingDashboard';
 import './App.css';
 
 // Create a client
@@ -23,6 +24,7 @@ const TABS = [
   { id: 'largest-bets', label: 'Largest Bets', icon: '💰' },
   { id: 'high-volume', label: 'High Volume', icon: '📈' },
   { id: 'whale-watch', label: 'Whale Watch', icon: '🐋' },
+  { id: 'trading', label: 'Trading Bot', icon: '🤖' },
 ];
 
 function App() {
@@ -81,10 +83,11 @@ function App() {
         </nav>
 
         {/* Main Content */}
-        <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <main className={activeTab === 'trading' ? '' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8'}>
           {activeTab === 'largest-bets' && <LargestBetsTable />}
           {activeTab === 'high-volume' && <HighVolumeGrid />}
           {activeTab === 'whale-watch' && <WhaleWatchList />}
+          {activeTab === 'trading' && <TradingDashboard />}
         </main>
 
         {/* Footer */}
